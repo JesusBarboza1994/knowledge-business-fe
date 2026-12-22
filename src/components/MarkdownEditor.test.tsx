@@ -9,6 +9,8 @@ const uploadAsset = vi.fn()
 const saveNote = vi.fn()
 const getVersions = vi.fn().mockResolvedValue([])
 const searchPeople = vi.fn().mockResolvedValue([])
+const getAccessRequests = vi.fn().mockResolvedValue([])
+const decideAccessRequest = vi.fn()
 
 vi.mock('../services/api', () => ({
   api: {
@@ -18,6 +20,8 @@ vi.mock('../services/api', () => ({
     getNote: vi.fn(),
     getVersions: (...args: unknown[]) => getVersions(...args),
     searchPeople: (...args: unknown[]) => searchPeople(...args),
+    getAccessRequests: (...args: unknown[]) => getAccessRequests(...args),
+    decideAccessRequest: (...args: unknown[]) => decideAccessRequest(...args),
   },
 }))
 
@@ -225,5 +229,38 @@ describe('MarkdownEditor historial y acceso', () => {
 
     expect(screen.getAllByText('Compartida con 1').length).toBeGreaterThan(0)
     expect((screen.getByDisplayValue('Puede leer') as HTMLSelectElement).value).toBe('read')
+  })
+})
+
+describe('MarkdownEditor enlaces y solicitudes', () => {
+  it('copia el enlace propio de la nota', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.assign(navigator, { clipboard: { writeText } })
+    const current = note('# Nota')
+    render(<MarkdownEditor note={current} notes={[current]} areas={areas} canEdit={false} onSaved={vi.fn()} onOpenNote={vi.fn()} />)
+
+    fireEvent.click(screen.getByLabelText('Copiar enlace de la nota'))
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/n/nota`))
+  })
+
+  it('el dueño aprueba una solicitud pendiente y el editor recibe la nota actualizada', async () => {
+    getAccessRequests.mockResolvedValueOnce([
+      { id: 'r1', requester: { id: 'u9', name: 'Luis Gómez', email: 'luis@x.com' }, access: 'write', message: 'Para el informe' },
+    ])
+    const updated = { ...note('# Nota'), version: 2 }
+    decideAccessRequest.mockResolvedValueOnce(updated)
+    const onSaved = vi.fn()
+    const current = { ...note('# Nota'), sharedWith: [], permissions: { canEdit: true, canAdmin: true } }
+    render(<MarkdownEditor note={current} notes={[current]} areas={areas} canEdit onSaved={onSaved} onOpenNote={vi.fn()} />)
+
+    fireEvent.click(screen.getAllByText('Compartir')[0])
+    expect(await screen.findByText('Luis Gómez')).toBeTruthy()
+    expect(screen.getByText('“Para el informe”')).toBeTruthy()
+    fireEvent.click(screen.getByText('Dar lectura'))
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(updated))
+    expect(decideAccessRequest).toHaveBeenCalledWith('r1', true, 'read')
+    expect(screen.queryByText('Luis Gómez')).toBeNull()
   })
 })

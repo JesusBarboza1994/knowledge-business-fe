@@ -31,6 +31,25 @@ export interface NoteShare {
   access: ShareAccess
 }
 
+export type AccessRequestStatus = 'pending' | 'approved' | 'rejected'
+
+/** Lo que el solicitante sabe de su propia solicitud: nada sobre la nota. */
+export interface MyAccessRequest {
+  id: string
+  status: AccessRequestStatus
+  access: ShareAccess
+  createdAt?: string
+}
+
+/** Solicitud pendiente, tal como la ve quien administra la nota. */
+export interface PendingAccessRequest {
+  id: string
+  requester: PersonRef
+  access: ShareAccess
+  message?: string
+  createdAt?: string
+}
+
 export interface NoteVersion {
   version: number
   body: string

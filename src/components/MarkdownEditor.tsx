@@ -19,6 +19,7 @@ import {
   Columns2,
   Eye,
   FileClock,
+  Link2,
   Lock,
   Minus,
   Pencil,
@@ -46,11 +47,13 @@ import {
 import { EditorView } from "@codemirror/view";
 import { api } from "../services/api";
 import { personLabel } from "../lib/people";
+import { noteShareUrl } from "../lib/noteLinks";
 import type {
   Area,
   Note,
   NoteShare,
   NoteVersion,
+  PendingAccessRequest,
   PersonRef,
   Sensitivity,
   ShareAccess,
@@ -97,7 +100,11 @@ export function MarkdownEditor({
   const [sharedWith, setSharedWith] = useState<NoteShare[]>(
     note.sharedWith ?? [],
   );
-  const [accessOpen, setAccessOpen] = useState(false);
+  // El correo de una solicitud de acceso enlaza con ?solicitudes=1 para abrir directo el panel.
+  const [accessOpen, setAccessOpen] = useState(() =>
+    new URLSearchParams(window.location.search).has("solicitudes"),
+  );
+  const [linkCopied, setLinkCopied] = useState(false);
   // Quien administra la nota decide quién más accede; sin el dato (mocks) manda el permiso de edición.
   const canAdmin = note.permissions?.canAdmin ?? canEdit;
   const confidential = sensitivity === "confidential";
@@ -275,6 +282,17 @@ export function MarkdownEditor({
     }
   }
 
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(noteShareUrl(note.slug));
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 1800);
+    } catch {
+      // Sin permiso de portapapeles: al menos deja el enlace visible para copiarlo a mano.
+      window.prompt("Copia el enlace de la nota", noteShareUrl(note.slug));
+    }
+  }
+
   async function openHistory() {
     // El historial (con nombres) se pide recién al abrirlo: no pesa en la carga de la nota.
     setHistoryVersions(null);
@@ -350,6 +368,14 @@ export function MarkdownEditor({
             status
           )}
         </div>
+        <button
+          className="icon-button"
+          title={linkCopied ? "Enlace copiado" : "Copiar enlace"}
+          aria-label="Copiar enlace de la nota"
+          onClick={() => void copyLink()}
+        >
+          {linkCopied ? <Check size={17} /> : <Link2 size={17} />}
+        </button>
         <button
           className="icon-button"
           title="Historial"
@@ -701,6 +727,7 @@ export function MarkdownEditor({
       )}
       {accessOpen && (
         <AccessDialog
+          noteSlug={note.slug}
           owner={note.createdBy ?? null}
           shares={sharedWith}
           editable={canAdmin}
@@ -709,6 +736,8 @@ export function MarkdownEditor({
             setSharedWith(next);
             changed();
           }}
+          beforeDecide={() => save()}
+          onDecided={onSaved}
           onClose={() => setAccessOpen(false)}
         />
       )}
@@ -850,20 +879,72 @@ function shareKey(shares: NoteShare[] | undefined): string {
  * pueden solo leer o también editar; el resto solo ve la lista.
  */
 function AccessDialog({
+  noteSlug,
   owner,
   shares,
   editable,
   confidential,
   onChange,
+  beforeDecide,
+  onDecided,
   onClose,
 }: {
+  noteSlug: string;
   owner: PersonRef | null;
   shares: NoteShare[];
   editable: boolean;
   confidential: boolean;
   onChange: (shares: NoteShare[]) => void;
+  /** Guarda lo pendiente antes de que el servidor cambie la versión de la nota. */
+  beforeDecide: () => Promise<void>;
+  onDecided: (note: Note) => void;
   onClose: () => void;
 }) {
+  const [requests, setRequests] = useState<PendingAccessRequest[]>([]);
+  const [deciding, setDeciding] = useState<string | null>(null);
+  const [decideError, setDecideError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!editable) return;
+    let cancelled = false;
+    api
+      .getAccessRequests(noteSlug)
+      .then((items) => !cancelled && setRequests(items))
+      .catch(() => !cancelled && setRequests([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [noteSlug, editable]);
+
+  async function decide(
+    request: PendingAccessRequest,
+    approve: boolean,
+    access?: ShareAccess,
+  ) {
+    setDeciding(request.id);
+    setDecideError(null);
+    try {
+      await beforeDecide();
+      const updated = await api.decideAccessRequest(
+        request.id,
+        approve,
+        access,
+      );
+      setRequests((current) =>
+        current.filter((item) => item.id !== request.id),
+      );
+      onDecided(updated);
+    } catch (reason) {
+      setDecideError(
+        reason instanceof Error
+          ? reason.message
+          : "No se pudo resolver la solicitud.",
+      );
+    } finally {
+      setDeciding(null);
+    }
+  }
+
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<PersonRef[]>([]);
   const [searching, setSearching] = useState(false);
@@ -909,6 +990,64 @@ function AccessDialog({
             ? "Nota confidencial: además del creador y los administradores de la organización, solo la ven las personas de esta lista."
             : "Estas personas acceden además de quienes ya pueden por el área."}
         </p>
+
+        {requests.length > 0 && (
+          <section className="mt-5 rounded-lg border border-accent/20 bg-accent/5 p-3">
+            <p className="text-xs font-medium text-fg">
+              Solicitudes pendientes ({requests.length})
+            </p>
+            <ul className="mt-2 space-y-3">
+              {requests.map((request) => (
+                <li key={request.id} className="text-sm">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="min-w-0 truncate">
+                      {personLabel(request.requester)}
+                      {request.requester.email && request.requester.name && (
+                        <span className="ml-2 text-xs text-muted">
+                          {request.requester.email}
+                        </span>
+                      )}
+                    </span>
+                    <span className="flex-none text-xs text-muted">
+                      Pide {request.access === "write" ? "edición" : "lectura"}
+                    </span>
+                  </div>
+                  {request.message && (
+                    <p className="mt-1 text-xs italic text-muted">
+                      “{request.message}”
+                    </p>
+                  )}
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      className="secondary-button h-8 text-xs"
+                      disabled={deciding !== null}
+                      onClick={() => void decide(request, true, "read")}
+                    >
+                      Dar lectura
+                    </button>
+                    <button
+                      className="secondary-button h-8 text-xs"
+                      disabled={deciding !== null}
+                      onClick={() => void decide(request, true, "write")}
+                    >
+                      Dar edición
+                    </button>
+                    <button
+                      className="secondary-button h-8 text-xs text-warn"
+                      disabled={deciding !== null}
+                      onClick={() => void decide(request, false)}
+                    >
+                      Rechazar
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {decideError && (
+              <p className="mt-2 text-xs text-warn">{decideError}</p>
+            )}
+          </section>
+        )}
 
         <ul className="mt-5 space-y-2">
           {owner && (

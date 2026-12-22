@@ -1,10 +1,11 @@
 import { personLabel } from '../lib/people'
-import type { AccessLevel, Area, DeleteNoteResult, Member, Note, NoteShare, NoteVersion, PersonRef, Sensitivity, Session, ShareAccess, UploadedAsset } from '../types'
+import type { AccessLevel, Area, DeleteNoteResult, Member, MyAccessRequest, Note, NoteShare, PendingAccessRequest, NoteVersion, PersonRef, Sensitivity, Session, ShareAccess, UploadedAsset } from '../types'
 
 const defaultApiUrl = import.meta.env.DEV ? 'http://localhost:3000/v1' : '/api/v1'
 export const API_URL = (import.meta.env.VITE_API_URL ?? defaultApiUrl).replace(/\/$/, '')
 
-class ApiError extends Error {
+/** Exportado para distinguir 403 (sin acceso) de 404 (no existe) al abrir una nota por enlace. */
+export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly details?: unknown) { super(message) }
 }
 
@@ -78,6 +79,12 @@ function mapShares(raw: RawShare[] | undefined): NoteShare[] {
     const user = mapPerson(share.user)
     return user ? [{ user, access: share.access }] : []
   })
+}
+
+type RawMyRequest = { id: string; status: MyAccessRequest['status']; access: ShareAccess; created_at?: string }
+
+function mapMyRequest(raw: RawMyRequest): MyAccessRequest {
+  return { id: raw.id, status: raw.status, access: raw.access, createdAt: raw.created_at }
 }
 
 function mapNote(raw: RawNote): Note {
@@ -187,6 +194,28 @@ export const httpApi = {
   /** Directorio de la organización para elegir con quién compartir una nota. */
   async searchPeople(query: string): Promise<PersonRef[]> {
     return request<PersonRef[]>(`/knowledge/people?${new URLSearchParams({ q: query, limit: '20' }).toString()}`)
+  },
+  async getMyAccessRequest(ref: string): Promise<MyAccessRequest | null> {
+    const raw = await request<RawMyRequest | null>(`/knowledge/notes/${encodeURIComponent(ref)}/access-requests/mine`)
+    return raw ? mapMyRequest(raw) : null
+  },
+  async requestAccess(ref: string, access: ShareAccess, message?: string): Promise<MyAccessRequest> {
+    return mapMyRequest(await request<RawMyRequest>(`/knowledge/notes/${encodeURIComponent(ref)}/access-requests`, {
+      method: 'POST', body: JSON.stringify({ access, message: message || undefined }),
+    }))
+  },
+  async getAccessRequests(ref: string): Promise<PendingAccessRequest[]> {
+    const raw = await request<Array<{ id: string; requester: { id: string; name?: string; email?: string }; access: ShareAccess; message?: string; created_at?: string }>>(
+      `/knowledge/notes/${encodeURIComponent(ref)}/access-requests`,
+    )
+    return raw.map((item) => ({ id: item.id, requester: item.requester, access: item.access, message: item.message, createdAt: item.created_at }))
+  },
+  /** Aprueba o rechaza; devuelve la nota actualizada para que el editor se refresque. */
+  async decideAccessRequest(id: string, approve: boolean, access?: ShareAccess): Promise<Note> {
+    const result = await request<{ note: RawNote }>(`/knowledge/access-requests/${id}/decision`, {
+      method: 'POST', body: JSON.stringify({ approve, access }),
+    })
+    return mapNote(result.note)
   },
   async getMembers(): Promise<Member[]> { return (await request<RawMember[]>('/users')).map(mapMember) },
   async createArea(input: { key: string; name: string; description: string; defaultSensitivity: Sensitivity }): Promise<Area> {

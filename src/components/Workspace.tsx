@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CirclePlus,
@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { AdminPanel } from "./AdminPanel";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { KnowledgeGraph } from "./KnowledgeGraph";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { extractNoteLinks, uniqueLinks } from "../lib/wiki";
@@ -29,6 +29,8 @@ import type { Area, MainView, Member, Note, Session } from "../types";
 import { NewNoteDialog } from "./Modal/NewNoteModal";
 import { DeleteNoteDialog } from "./Modal/DeleteNoteModal";
 import { SidebarPanel } from "./SidebarPanel";
+import { NoteAccessScreen } from "./NoteAccessScreen";
+import { noteHref, noteSlugFromPath } from "../lib/noteLinks";
 
 interface Props {
   session: Session;
@@ -45,16 +47,42 @@ export function Workspace({
   initialMembers,
   onLogout,
 }: Props) {
+  const location = useLocation();
+  const navigate = useNavigate();
   const [areas, setAreas] = useState(initialAreas);
   const [notes, setNotes] = useState(initialNotes);
   const [members, setMembers] = useState(initialMembers);
-  const [activeArea, setActiveArea] = useState(initialAreas[0]?.key ?? "");
+
+  /** Cada nota tiene su URL (`/n/<slug>`): la ruta manda al abrir un enlace o al ir atrás. */
+  const routeSlug = noteSlugFromPath(location.pathname);
+  const findBySlug = useCallback(
+    (list: Note[], slug?: string) =>
+      slug
+        ? list.find(
+            (note) =>
+              !note.archived &&
+              (note.slug === slug || (note.aliases ?? []).includes(slug)),
+          )
+        : undefined,
+    [],
+  );
+  const initialRouteNote = findBySlug(initialNotes, routeSlug);
+  const [activeArea, setActiveArea] = useState(
+    initialRouteNote?.area ?? initialAreas[0]?.key ?? "",
+  );
   const firstNote =
+    initialRouteNote ??
     initialNotes.find(
       (note) => note.area === activeArea && note.kind === "index",
-    ) ?? initialNotes[0];
+    ) ??
+    initialNotes[0];
   const [tabs, setTabs] = useState<string[]>(firstNote ? [firstNote.id] : []);
   const [selectedId, setSelectedId] = useState(firstNote?.id);
+  /**
+   * Sube con cada apertura explícita. Abrir la nota que ya estaba seleccionada (p. ej. desde la
+   * pantalla de un enlace sin acceso) no cambia `selectedId`, pero igual debe llevar la URL a ella.
+   */
+  const [openSeq, setOpenSeq] = useState(0);
   const [view, setView] = useState<MainView>("note");
   const [query, setQuery] = useState("");
   const [rightOpen, setRightOpen] = useState(true);
@@ -137,6 +165,7 @@ export function Workspace({
       const note = notes.find((item) => item.slug === ref || item.id === ref);
       if (!note || note.archived) return;
       setSelectedId(note.id);
+      setOpenSeq((seq) => seq + 1);
       setActiveArea(note.area);
       setTabs((current) =>
         current.includes(note.id) ? current : [...current, note.id],
@@ -147,6 +176,47 @@ export function Workspace({
     },
     [notes],
   );
+
+  const routeNote = findBySlug(notes, routeSlug);
+  /** Enlace a una nota que el mapa no tiene: sin acceso, inexistente o recién compartida. */
+  const blockedSlug = routeSlug && !routeNote ? routeSlug : undefined;
+  const selectedSlug = notes.find((note) => note.id === selectedId)?.slug;
+
+  // URL → nota abierta (enlace directo, atrás/adelante).
+  useEffect(() => {
+    if (routeNote && routeNote.id !== selectedId) openNote(routeNote.id);
+    else if (blockedSlug) setView("note");
+    // Solo reacciona a cambios de ruta; la selección se sincroniza en el efecto siguiente.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeSlug, routeNote?.id]);
+
+  // Nota abierta → URL. Solo cuando la selección cambia de verdad, para no pisar un enlace
+  // sin acceso ni otras páginas (/conectar-claude) con la nota que ya estaba abierta.
+  const lastSync = useRef({ selectedId, openSeq });
+  useEffect(() => {
+    const unchanged =
+      lastSync.current.selectedId === selectedId &&
+      lastSync.current.openSeq === openSeq;
+    if (unchanged) {
+      if (location.pathname === "/" && selectedSlug)
+        navigate(noteHref(selectedSlug), { replace: true });
+      return;
+    }
+    lastSync.current = { selectedId, openSeq };
+    const onNoteRoute = location.pathname === "/" || routeSlug !== undefined;
+    if (selectedSlug && onNoteRoute && selectedSlug !== routeSlug)
+      navigate(noteHref(selectedSlug));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId, selectedSlug, openSeq]);
+
+  /** Una nota accesible que el mapa aún no tenía (p. ej. compartida después de cargar). */
+  const adoptNote = useCallback((note: Note) => {
+    setNotes((current) =>
+      current.some((item) => item.id === note.id)
+        ? current
+        : [note, ...current],
+    );
+  }, []);
 
   function closeTab(id: string) {
     setTabs((current) => {
@@ -251,11 +321,7 @@ export function Workspace({
                 <button
                   key={id}
                   className={`tab ${selectedId === id && view === "note" ? "active" : ""}`}
-                  onClick={() => {
-                    setSelectedId(id);
-                    setActiveArea(note.area);
-                    setView("note");
-                  }}
+                  onClick={() => openNote(id)}
                 >
                   <FileText size={12} />
                   <span className="max-w-36 truncate">{note.title}</span>
@@ -321,6 +387,8 @@ export function Workspace({
               hoveredNoteSlug={hoveredNoteSlug}
               onOpenNote={openNote}
             />
+          ) : blockedSlug ? (
+            <NoteAccessScreen slug={blockedSlug} onFound={adoptNote} />
           ) : openNoteQuery.data ? (
             <MarkdownEditor
               note={openNoteQuery.data}
@@ -349,7 +417,7 @@ export function Workspace({
               canEdit={Boolean(canEdit)}
             />
           )}
-          {rightOpen && view !== "admin" && (
+          {rightOpen && view !== "admin" && !blockedSlug && (
             <Inspector
               note={selectedNote}
               notes={notes}
