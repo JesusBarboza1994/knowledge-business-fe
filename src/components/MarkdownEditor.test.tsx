@@ -7,6 +7,8 @@ const ASSET_ID = '6a64f94d70006eebcadf104e'
 
 const uploadAsset = vi.fn()
 const saveNote = vi.fn()
+const getVersions = vi.fn().mockResolvedValue([])
+const searchPeople = vi.fn().mockResolvedValue([])
 
 vi.mock('../services/api', () => ({
   api: {
@@ -14,7 +16,8 @@ vi.mock('../services/api', () => ({
     uploadAsset: (...args: unknown[]) => uploadAsset(...args),
     saveNote: (...args: unknown[]) => saveNote(...args),
     getNote: vi.fn(),
-    getVersions: vi.fn().mockResolvedValue([]),
+    getVersions: (...args: unknown[]) => getVersions(...args),
+    searchPeople: (...args: unknown[]) => searchPeople(...args),
   },
 }))
 
@@ -173,5 +176,54 @@ describe('MarkdownEditor image upload', () => {
 
     expect(uploadAsset).not.toHaveBeenCalled()
     expect(content.textContent).not.toContain('Subiendo')
+  })
+})
+
+describe('MarkdownEditor historial y acceso', () => {
+  function renderNote(overrides: Partial<Note>, canEdit = true) {
+    const current = { ...note('# Nota'), ...overrides }
+    return render(
+      <MarkdownEditor note={current} notes={[current]} areas={areas} canEdit={canEdit} onSaved={vi.fn()} onOpenNote={vi.fn()} />,
+    )
+  }
+
+  it('pide el historial al abrirlo y muestra el nombre de quien editó', async () => {
+    getVersions.mockResolvedValueOnce([
+      { version: 1, title: 'Nota', body: 'v1', editedAt: '2026-12-01T10:00:00.000Z', editedBy: 'Ana Pérez', editedByEmail: 'ana@x.com' },
+    ])
+    renderNote({ version: 2 })
+    expect(getVersions).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTitle('Historial'))
+
+    expect(await screen.findAllByText('Ana Pérez')).not.toHaveLength(0)
+    expect(getVersions).toHaveBeenCalledWith('nota')
+  })
+
+  it('quien no administra la nota ve los accesos pero no puede cambiarlos', async () => {
+    renderNote({
+      sensitivity: 'confidential',
+      createdBy: { id: 'o1', name: 'Dueña' },
+      sharedWith: [{ user: { id: 'u2', name: 'Ana Pérez' }, access: 'write' }],
+      permissions: { canEdit: true, canAdmin: false },
+    })
+
+    fireEvent.click(screen.getAllByText('Compartida con 1')[0])
+
+    expect(await screen.findByText('Dueña')).toBeTruthy()
+    expect(screen.getByText('Puede editar')).toBeTruthy()
+    expect(screen.queryByPlaceholderText('Busca por nombre o correo')).toBeNull()
+    expect(searchPeople).not.toHaveBeenCalled()
+  })
+
+  it('el dueño agrega a una persona con permiso de lectura', async () => {
+    searchPeople.mockResolvedValue([{ id: 'u3', name: 'Luis Gómez', email: 'luis@x.com' }])
+    renderNote({ sensitivity: 'confidential', sharedWith: [], permissions: { canEdit: true, canAdmin: true } })
+
+    fireEvent.click(screen.getAllByText('Compartir')[0])
+    fireEvent.click(await screen.findByText('Luis Gómez'))
+
+    expect(screen.getAllByText('Compartida con 1').length).toBeGreaterThan(0)
+    expect((screen.getByDisplayValue('Puede leer') as HTMLSelectElement).value).toBe('read')
   })
 })

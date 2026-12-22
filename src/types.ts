@@ -16,12 +16,31 @@ export interface Area {
   defaultSensitivity: Sensitivity
 }
 
+/** Persona tal como la devuelve el backend en autoría y accesos. */
+export interface PersonRef {
+  id: string
+  name?: string
+  email?: string
+}
+
+export type ShareAccess = 'read' | 'write'
+
+/** Acceso individual a una nota, además del que da su sensibilidad. */
+export interface NoteShare {
+  user: PersonRef
+  access: ShareAccess
+}
+
 export interface NoteVersion {
   version: number
   body: string
   title: string
   editedAt: string
+  /** Nombre legible de quien guardó la versión. */
   editedBy: string
+  editedByEmail?: string
+  sensitivity?: Sensitivity
+  sharedWith?: NoteShare[]
 }
 
 export interface Note {
@@ -39,6 +58,10 @@ export interface Note {
   version: number
   updatedAt: string
   updatedBy: string
+  createdBy?: PersonRef | null
+  sharedWith?: NoteShare[]
+  /** Solo viene al abrir la nota completa: lo que el usuario actual puede hacer con ella. */
+  permissions?: { canEdit: boolean; canAdmin: boolean }
   archived?: boolean
   versions: NoteVersion[]
 }

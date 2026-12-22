@@ -122,6 +122,15 @@ export function Workspace({
 
   const canEdit = area?.access === "write" || area?.access === "manage";
   const selectedArea = areas.find((item) => item.key === selectedNote?.area);
+  /**
+   * El backend decide por nota: en una confidencial el área no cuenta, y un usuario compartido
+   * puede editar sin ser miembro. El acceso del área solo es el respaldo mientras carga.
+   */
+  const canEditSelected = selectedNote?.permissions?.canEdit ?? canEdit;
+  const canDeleteSelected =
+    selectedNote?.sensitivity === "confidential"
+      ? Boolean(selectedNote.permissions?.canAdmin)
+      : selectedArea?.access === "manage";
 
   const openNote = useCallback(
     (ref: string) => {
@@ -158,8 +167,8 @@ export function Workspace({
     if (index) openNote(index.id);
   }
 
-  async function createNote(title: string) {
-    const note = await api.createNote(activeArea, title);
+  async function createNote(title: string, confidential: boolean) {
+    const note = await api.createNote(activeArea, title, { confidential });
     setNotes((current) => [note, ...current]);
     setNewNoteOpen(false);
     queryClient.setQueryData(["note", note.slug], note);
@@ -317,7 +326,7 @@ export function Workspace({
               note={openNoteQuery.data}
               notes={notes}
               areas={areas}
-              canEdit={canEdit}
+              canEdit={Boolean(canEditSelected)}
               onSaved={noteSaved}
               onOpenNote={openNote}
             />
@@ -348,7 +357,7 @@ export function Workspace({
               onOpenNote={openNote}
               onGraph={() => setView("graph")}
               onDelete={() => setDeleteNoteOpen(true)}
-              canDelete={selectedArea?.access === "manage"}
+              canDelete={canDeleteSelected}
             />
           )}
         </div>
@@ -496,7 +505,7 @@ export function Workspace({
                 setMobileInspector(false);
                 setDeleteNoteOpen(true);
               }}
-              canDelete={selectedArea?.access === "manage"}
+              canDelete={canDeleteSelected}
             />
           </section>
         </div>

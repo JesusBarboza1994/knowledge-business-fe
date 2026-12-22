@@ -1,4 +1,4 @@
-import { BookOpen } from "lucide-react";
+import { BookOpen, Lock } from "lucide-react";
 import { useState } from "react";
 
 export function NewNoteDialog({
@@ -8,9 +8,10 @@ export function NewNoteDialog({
 }: {
   areaName: string;
   onClose: () => void;
-  onCreate: (title: string) => void;
+  onCreate: (title: string, confidential: boolean) => void;
 }) {
   const [title, setTitle] = useState("");
+  const [confidential, setConfidential] = useState(false);
 
   return (
     <div className="modal-backdrop">
@@ -18,7 +19,7 @@ export function NewNoteDialog({
         className="modal-card max-w-md p-6"
         onSubmit={(event) => {
           event.preventDefault();
-          if (title.trim()) void onCreate(title.trim());
+          if (title.trim()) void onCreate(title.trim(), confidential);
         }}
       >
         <p className="eyebrow">Nueva nota · {areaName}</p>
@@ -36,6 +37,23 @@ export function NewNoteDialog({
         <p className="mt-2 text-xs text-muted">
           El slug se generará automáticamente a partir del título.
         </p>
+        <label className="mt-4 flex items-start gap-3 rounded-lg border border-line px-3 py-3">
+          <input
+            type="checkbox"
+            checked={confidential}
+            onChange={(event) => setConfidential(event.target.checked)}
+            className="mt-0.5 h-4 w-4 rounded-xs border-control bg-sunken text-accent"
+          />
+          <span>
+            <span className="flex items-center gap-1.5 text-xs font-medium text-fg">
+              <Lock size={12} /> Confidencial
+            </span>
+            <span className="mt-1 block text-xs leading-5 text-muted">
+              Solo tú podrás verla, editarla y administrarla. Después podrás
+              compartirla con personas concretas.
+            </span>
+          </span>
+        </label>
         <div
           role="note"
           className="mt-4 flex gap-3 rounded-lg border border-accent/20 bg-accent/5 px-3 py-3"
