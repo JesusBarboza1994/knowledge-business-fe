@@ -210,6 +210,26 @@ export function Workspace({
   }, [selectedId, selectedSlug, openSeq]);
 
   /** Una nota accesible que el mapa aún no tenía (p. ej. compartida después de cargar). */
+  /**
+   * El correo de una solicitud de acceso enlaza a `/n/<slug>?solicitudes=1`. El parámetro se
+   * consume una vez: se recuerda para qué nota era y se quita de la URL, para que recargar o
+   * copiar el enlace no vuelva a abrir el panel.
+   */
+  const [accessPanelFor, setAccessPanelFor] = useState<string>();
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (!params.has("solicitudes")) return;
+    setAccessPanelFor(routeNote?.id);
+    params.delete("solicitudes");
+    const search = params.toString();
+    navigate(
+      { pathname: location.pathname, search: search ? `?${search}` : "" },
+      { replace: true },
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.search]);
+  const clearAccessPanel = useCallback(() => setAccessPanelFor(undefined), []);
+
   const adoptNote = useCallback((note: Note) => {
     setNotes((current) =>
       current.some((item) => item.id === note.id)
@@ -397,6 +417,8 @@ export function Workspace({
               canEdit={Boolean(canEditSelected)}
               onSaved={noteSaved}
               onOpenNote={openNote}
+              openAccessPanel={accessPanelFor === openNoteQuery.data.id}
+              onAccessPanelOpened={clearAccessPanel}
             />
           ) : selectedSummary ? (
             <div className="grid flex-1 place-items-center text-sm text-muted">

@@ -264,3 +264,34 @@ describe('MarkdownEditor enlaces y solicitudes', () => {
     expect(screen.queryByText('Luis Gómez')).toBeNull()
   })
 })
+
+describe('MarkdownEditor panel Compartir por enlace', () => {
+  it('abre el panel cuando se lo piden y avisa que ya lo atendió', async () => {
+    const onOpened = vi.fn()
+    const current = { ...note('# Nota'), sharedWith: [], permissions: { canEdit: true, canAdmin: true } }
+    render(
+      <MarkdownEditor
+        note={current}
+        notes={[current]}
+        areas={areas}
+        canEdit
+        onSaved={vi.fn()}
+        onOpenNote={vi.fn()}
+        openAccessPanel
+        onAccessPanelOpened={onOpened}
+      />,
+    )
+
+    expect(await screen.findByText('Personas con acceso')).toBeTruthy()
+    expect(onOpened).toHaveBeenCalledOnce()
+  })
+
+  it('no abre el panel por su cuenta aunque la URL traiga ?solicitudes', () => {
+    window.history.replaceState(null, '', '/n/nota?solicitudes=1')
+    const current = note('# Nota')
+    render(<MarkdownEditor note={current} notes={[current]} areas={areas} canEdit onSaved={vi.fn()} onOpenNote={vi.fn()} />)
+
+    expect(screen.queryByText('Personas con acceso')).toBeNull()
+    window.history.replaceState(null, '', '/')
+  })
+})

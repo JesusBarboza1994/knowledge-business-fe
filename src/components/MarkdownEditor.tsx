@@ -83,6 +83,10 @@ interface Props {
   canEdit: boolean;
   onSaved: (note: Note) => void;
   onOpenNote: (slug: string) => void;
+  /** Pide abrir el panel Compartir (llega desde el enlace del correo de una solicitud de acceso). */
+  openAccessPanel?: boolean;
+  /** Avisa que el pedido ya se atendió, para que no se repita al volver a esta nota. */
+  onAccessPanelOpened?: () => void;
 }
 
 export function MarkdownEditor({
@@ -92,6 +96,8 @@ export function MarkdownEditor({
   canEdit,
   onSaved,
   onOpenNote,
+  openAccessPanel = false,
+  onAccessPanelOpened,
 }: Props) {
   const [title, setTitle] = useState(note.title);
   const [body, setBody] = useState(note.body);
@@ -100,10 +106,12 @@ export function MarkdownEditor({
   const [sharedWith, setSharedWith] = useState<NoteShare[]>(
     note.sharedWith ?? [],
   );
-  // El correo de una solicitud de acceso enlaza con ?solicitudes=1 para abrir directo el panel.
-  const [accessOpen, setAccessOpen] = useState(() =>
-    new URLSearchParams(window.location.search).has("solicitudes"),
-  );
+  const [accessOpen, setAccessOpen] = useState(false);
+  useEffect(() => {
+    if (!openAccessPanel) return;
+    setAccessOpen(true);
+    onAccessPanelOpened?.();
+  }, [openAccessPanel, onAccessPanelOpened]);
   const [linkCopied, setLinkCopied] = useState(false);
   // Quien administra la nota decide quién más accede; sin el dato (mocks) manda el permiso de edición.
   const canAdmin = note.permissions?.canAdmin ?? canEdit;
