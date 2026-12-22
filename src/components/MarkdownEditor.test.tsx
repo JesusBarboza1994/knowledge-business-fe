@@ -7,6 +7,10 @@ const ASSET_ID = '6a64f94d70006eebcadf104e'
 
 const uploadAsset = vi.fn()
 const saveNote = vi.fn()
+const getVersions = vi.fn().mockResolvedValue([])
+const searchPeople = vi.fn().mockResolvedValue([])
+const getAccessRequests = vi.fn().mockResolvedValue([])
+const decideAccessRequest = vi.fn()
 
 vi.mock('../services/api', () => ({
   api: {
@@ -14,7 +18,10 @@ vi.mock('../services/api', () => ({
     uploadAsset: (...args: unknown[]) => uploadAsset(...args),
     saveNote: (...args: unknown[]) => saveNote(...args),
     getNote: vi.fn(),
-    getVersions: vi.fn().mockResolvedValue([]),
+    getVersions: (...args: unknown[]) => getVersions(...args),
+    searchPeople: (...args: unknown[]) => searchPeople(...args),
+    getAccessRequests: (...args: unknown[]) => getAccessRequests(...args),
+    decideAccessRequest: (...args: unknown[]) => decideAccessRequest(...args),
   },
 }))
 
@@ -173,5 +180,118 @@ describe('MarkdownEditor image upload', () => {
 
     expect(uploadAsset).not.toHaveBeenCalled()
     expect(content.textContent).not.toContain('Subiendo')
+  })
+})
+
+describe('MarkdownEditor historial y acceso', () => {
+  function renderNote(overrides: Partial<Note>, canEdit = true) {
+    const current = { ...note('# Nota'), ...overrides }
+    return render(
+      <MarkdownEditor note={current} notes={[current]} areas={areas} canEdit={canEdit} onSaved={vi.fn()} onOpenNote={vi.fn()} />,
+    )
+  }
+
+  it('pide el historial al abrirlo y muestra el nombre de quien editó', async () => {
+    getVersions.mockResolvedValueOnce([
+      { version: 1, title: 'Nota', body: 'v1', editedAt: '2026-12-01T10:00:00.000Z', editedBy: 'Ana Pérez', editedByEmail: 'ana@x.com' },
+    ])
+    renderNote({ version: 2 })
+    expect(getVersions).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTitle('Historial'))
+
+    expect(await screen.findAllByText('Ana Pérez')).not.toHaveLength(0)
+    expect(getVersions).toHaveBeenCalledWith('nota')
+  })
+
+  it('quien no administra la nota ve los accesos pero no puede cambiarlos', async () => {
+    renderNote({
+      sensitivity: 'confidential',
+      createdBy: { id: 'o1', name: 'Dueña' },
+      sharedWith: [{ user: { id: 'u2', name: 'Ana Pérez' }, access: 'write' }],
+      permissions: { canEdit: true, canAdmin: false },
+    })
+
+    fireEvent.click(screen.getAllByText('Compartida con 1')[0])
+
+    expect(await screen.findByText('Dueña')).toBeTruthy()
+    expect(screen.getByText('Puede editar')).toBeTruthy()
+    expect(screen.queryByPlaceholderText('Busca por nombre o correo')).toBeNull()
+    expect(searchPeople).not.toHaveBeenCalled()
+  })
+
+  it('el dueño agrega a una persona con permiso de lectura', async () => {
+    searchPeople.mockResolvedValue([{ id: 'u3', name: 'Luis Gómez', email: 'luis@x.com' }])
+    renderNote({ sensitivity: 'confidential', sharedWith: [], permissions: { canEdit: true, canAdmin: true } })
+
+    fireEvent.click(screen.getAllByText('Compartir')[0])
+    fireEvent.click(await screen.findByText('Luis Gómez'))
+
+    expect(screen.getAllByText('Compartida con 1').length).toBeGreaterThan(0)
+    expect((screen.getByDisplayValue('Puede leer') as HTMLSelectElement).value).toBe('read')
+  })
+})
+
+describe('MarkdownEditor enlaces y solicitudes', () => {
+  it('copia el enlace propio de la nota', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.assign(navigator, { clipboard: { writeText } })
+    const current = note('# Nota')
+    render(<MarkdownEditor note={current} notes={[current]} areas={areas} canEdit={false} onSaved={vi.fn()} onOpenNote={vi.fn()} />)
+
+    fireEvent.click(screen.getByLabelText('Copiar enlace de la nota'))
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/n/nota`))
+  })
+
+  it('el dueño aprueba una solicitud pendiente y el editor recibe la nota actualizada', async () => {
+    getAccessRequests.mockResolvedValueOnce([
+      { id: 'r1', requester: { id: 'u9', name: 'Luis Gómez', email: 'luis@x.com' }, access: 'write', message: 'Para el informe' },
+    ])
+    const updated = { ...note('# Nota'), version: 2 }
+    decideAccessRequest.mockResolvedValueOnce(updated)
+    const onSaved = vi.fn()
+    const current = { ...note('# Nota'), sharedWith: [], permissions: { canEdit: true, canAdmin: true } }
+    render(<MarkdownEditor note={current} notes={[current]} areas={areas} canEdit onSaved={onSaved} onOpenNote={vi.fn()} />)
+
+    fireEvent.click(screen.getAllByText('Compartir')[0])
+    expect(await screen.findByText('Luis Gómez')).toBeTruthy()
+    expect(screen.getByText('“Para el informe”')).toBeTruthy()
+    fireEvent.click(screen.getByText('Dar lectura'))
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(updated))
+    expect(decideAccessRequest).toHaveBeenCalledWith('r1', true, 'read')
+    expect(screen.queryByText('Luis Gómez')).toBeNull()
+  })
+})
+
+describe('MarkdownEditor panel Compartir por enlace', () => {
+  it('abre el panel cuando se lo piden y avisa que ya lo atendió', async () => {
+    const onOpened = vi.fn()
+    const current = { ...note('# Nota'), sharedWith: [], permissions: { canEdit: true, canAdmin: true } }
+    render(
+      <MarkdownEditor
+        note={current}
+        notes={[current]}
+        areas={areas}
+        canEdit
+        onSaved={vi.fn()}
+        onOpenNote={vi.fn()}
+        openAccessPanel
+        onAccessPanelOpened={onOpened}
+      />,
+    )
+
+    expect(await screen.findByText('Personas con acceso')).toBeTruthy()
+    expect(onOpened).toHaveBeenCalledOnce()
+  })
+
+  it('no abre el panel por su cuenta aunque la URL traiga ?solicitudes', () => {
+    window.history.replaceState(null, '', '/n/nota?solicitudes=1')
+    const current = note('# Nota')
+    render(<MarkdownEditor note={current} notes={[current]} areas={areas} canEdit onSaved={vi.fn()} onOpenNote={vi.fn()} />)
+
+    expect(screen.queryByText('Personas con acceso')).toBeNull()
+    window.history.replaceState(null, '', '/')
   })
 })

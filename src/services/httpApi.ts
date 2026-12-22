@@ -1,9 +1,11 @@
-import type { AccessLevel, Area, DeleteNoteResult, Member, Note, NoteVersion, Sensitivity, Session, UploadedAsset } from '../types'
+import { personLabel } from '../lib/people'
+import type { AccessLevel, Area, DeleteNoteResult, Member, MyAccessRequest, Note, NoteShare, PendingAccessRequest, NoteVersion, PersonRef, Sensitivity, Session, ShareAccess, UploadedAsset } from '../types'
 
 const defaultApiUrl = import.meta.env.DEV ? 'http://localhost:3000/v1' : '/api/v1'
 export const API_URL = (import.meta.env.VITE_API_URL ?? defaultApiUrl).replace(/\/$/, '')
 
-class ApiError extends Error {
+/** Exportado para distinguir 403 (sin acceso) de 404 (no existe) al abrir una nota por enlace. */
+export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly details?: unknown) { super(message) }
 }
 
@@ -24,10 +26,15 @@ type ContextResponse = {
   areas: Array<{ key: string; name: string; description?: string; access: AccessLevel; default_sensitivity?: Sensitivity; note_count: number }>
 }
 
+/** El listado trae ids; la nota completa y el historial traen la persona resuelta. */
+type RawPerson = string | { id: string; name?: string; email?: string } | null
+type RawShare = { user: RawPerson; access: ShareAccess }
+
 type RawNote = {
   id?: string; _id?: string; area: string; slug: string; title: string; kind?: Note['kind']; body?: string
   aliases?: string[]
-  sensitivity: Note['sensitivity']; visible_to?: string[]; version: number; updated_at?: string; updated_by?: string
+  sensitivity: Note['sensitivity']; visible_to?: string[]; version: number; updated_at?: string; updated_by?: RawPerson
+  created_by?: RawPerson; shared_with?: RawShare[]; permissions?: { can_edit: boolean; can_admin: boolean }
   outlinks?: Array<{
     display: string; target_id?: string | null; target_slug?: string | null; target_title?: string
     target_area?: string; access?: 'accessible' | 'restricted' | 'missing'
@@ -62,6 +69,24 @@ function mapContext(context: ContextResponse): { session: Session; areas: Area[]
   }
 }
 
+function mapPerson(raw: RawPerson | undefined): PersonRef | null {
+  if (!raw) return null
+  return typeof raw === 'string' ? { id: raw } : raw
+}
+
+function mapShares(raw: RawShare[] | undefined): NoteShare[] {
+  return (raw ?? []).flatMap((share) => {
+    const user = mapPerson(share.user)
+    return user ? [{ user, access: share.access }] : []
+  })
+}
+
+type RawMyRequest = { id: string; status: MyAccessRequest['status']; access: ShareAccess; created_at?: string }
+
+function mapMyRequest(raw: RawMyRequest): MyAccessRequest {
+  return { id: raw.id, status: raw.status, access: raw.access, createdAt: raw.created_at }
+}
+
 function mapNote(raw: RawNote): Note {
   return {
     id: raw.id ?? raw._id ?? raw.slug, area: raw.area, slug: raw.slug, title: raw.title, kind: raw.kind ?? 'note',
@@ -76,7 +101,11 @@ function mapNote(raw: RawNote): Note {
       access: outlink.access ?? (outlink.target_id ? 'accessible' : 'missing'),
     })),
     unresolved: raw.unresolved ?? [],
-    updatedAt: raw.updated_at ?? new Date().toISOString(), updatedBy: raw.updated_by ?? 'Usuario', versions: [],
+    updatedAt: raw.updated_at ?? new Date().toISOString(), updatedBy: personLabel(mapPerson(raw.updated_by), '—'),
+    createdBy: mapPerson(raw.created_by),
+    sharedWith: mapShares(raw.shared_with),
+    permissions: raw.permissions ? { canEdit: raw.permissions.can_edit, canAdmin: raw.permissions.can_admin } : undefined,
+    versions: [],
   }
 }
 
@@ -149,8 +178,44 @@ export const httpApi = {
     return results.map((result) => result.slug)
   },
   async getVersions(ref: string): Promise<NoteVersion[]> {
-    const versions = await request<Array<{ version: number; title: string; body: string; edited_at?: string; edited_by?: string }>>(`/knowledge/notes/${encodeURIComponent(ref)}/versions`)
-    return versions.map((version) => ({ version: version.version, title: version.title, body: version.body, editedAt: version.edited_at ?? '', editedBy: version.edited_by ?? 'Usuario' }))
+    const versions = await request<Array<{
+      version: number; title: string; body: string; edited_at?: string; edited_by?: RawPerson
+      sensitivity?: Sensitivity; shared_with?: RawShare[]
+    }>>(`/knowledge/notes/${encodeURIComponent(ref)}/versions`)
+    return versions.map((version) => {
+      const author = mapPerson(version.edited_by)
+      return {
+        version: version.version, title: version.title, body: version.body, editedAt: version.edited_at ?? '',
+        editedBy: personLabel(author), editedByEmail: author?.email,
+        sensitivity: version.sensitivity, sharedWith: mapShares(version.shared_with),
+      }
+    })
+  },
+  /** Directorio de la organización para elegir con quién compartir una nota. */
+  async searchPeople(query: string): Promise<PersonRef[]> {
+    return request<PersonRef[]>(`/knowledge/people?${new URLSearchParams({ q: query, limit: '20' }).toString()}`)
+  },
+  async getMyAccessRequest(ref: string): Promise<MyAccessRequest | null> {
+    const raw = await request<RawMyRequest | null>(`/knowledge/notes/${encodeURIComponent(ref)}/access-requests/mine`)
+    return raw ? mapMyRequest(raw) : null
+  },
+  async requestAccess(ref: string, access: ShareAccess, message?: string): Promise<MyAccessRequest> {
+    return mapMyRequest(await request<RawMyRequest>(`/knowledge/notes/${encodeURIComponent(ref)}/access-requests`, {
+      method: 'POST', body: JSON.stringify({ access, message: message || undefined }),
+    }))
+  },
+  async getAccessRequests(ref: string): Promise<PendingAccessRequest[]> {
+    const raw = await request<Array<{ id: string; requester: { id: string; name?: string; email?: string }; access: ShareAccess; message?: string; created_at?: string }>>(
+      `/knowledge/notes/${encodeURIComponent(ref)}/access-requests`,
+    )
+    return raw.map((item) => ({ id: item.id, requester: item.requester, access: item.access, message: item.message, createdAt: item.created_at }))
+  },
+  /** Aprueba o rechaza; devuelve la nota actualizada para que el editor se refresque. */
+  async decideAccessRequest(id: string, approve: boolean, access?: ShareAccess): Promise<Note> {
+    const result = await request<{ note: RawNote }>(`/knowledge/access-requests/${id}/decision`, {
+      method: 'POST', body: JSON.stringify({ approve, access }),
+    })
+    return mapNote(result.note)
   },
   async getMembers(): Promise<Member[]> { return (await request<RawMember[]>('/users')).map(mapMember) },
   async createArea(input: { key: string; name: string; description: string; defaultSensitivity: Sensitivity }): Promise<Area> {
@@ -169,15 +234,23 @@ export const httpApi = {
   },
   async saveNote(id: string, patch: Partial<Note>, baseVersion: number): Promise<Note> {
     try {
-      const raw = await request<RawNote>(`/knowledge/notes/${id}`, { method: 'PATCH', body: JSON.stringify({ base_version: baseVersion, title: patch.title, body: patch.body, sensitivity: patch.sensitivity, visible_to: patch.visibleTo }) })
+      const raw = await request<RawNote>(`/knowledge/notes/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          base_version: baseVersion, title: patch.title, body: patch.body, sensitivity: patch.sensitivity, visible_to: patch.visibleTo,
+          // Solo se envía cuando quien guarda administra la nota; el backend ignora reenvíos sin cambios.
+          shared_with: patch.sharedWith?.map((share) => ({ user: share.user.id, access: share.access })),
+        }),
+      })
       return mapNote(raw)
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) throw new Error('VERSION_CONFLICT')
       throw error
     }
   },
-  async createNote(area: string, title: string): Promise<Note> {
-    const raw = await request<RawNote>('/knowledge/notes', { method: 'POST', body: JSON.stringify({ area, title, body: `# ${title}\n\nEmpieza a escribir aquí…`, sensitivity: 'internal_area', visible_to: [area] }) })
+  async createNote(area: string, title: string, options: { confidential?: boolean } = {}): Promise<Note> {
+    const sensitivity: Sensitivity = options.confidential ? 'confidential' : 'internal_area'
+    const raw = await request<RawNote>('/knowledge/notes', { method: 'POST', body: JSON.stringify({ area, title, body: `# ${title}\n\nEmpieza a escribir aquí…`, sensitivity, visible_to: [area] }) })
     return mapNote(raw)
   },
   async archiveNote(id: string, baseVersion: number): Promise<DeleteNoteResult> {

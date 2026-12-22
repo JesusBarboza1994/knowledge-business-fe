@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import {
@@ -13,12 +19,16 @@ import {
   Columns2,
   Eye,
   FileClock,
+  Link2,
+  Lock,
   Minus,
   Pencil,
   Plus,
   Save,
   SlidersHorizontal,
   TriangleAlert,
+  UserPlus,
+  Users,
   X,
   ZoomIn,
 } from "lucide-react";
@@ -36,7 +46,18 @@ import {
 } from "../lib/assets";
 import { EditorView } from "@codemirror/view";
 import { api } from "../services/api";
-import type { Area, Note, NoteVersion, Sensitivity } from "../types";
+import { personLabel } from "../lib/people";
+import { noteShareUrl } from "../lib/noteLinks";
+import type {
+  Area,
+  Note,
+  NoteShare,
+  NoteVersion,
+  PendingAccessRequest,
+  PersonRef,
+  Sensitivity,
+  ShareAccess,
+} from "../types";
 
 type SaveState = "saved" | "dirty" | "saving" | "error";
 
@@ -62,6 +83,10 @@ interface Props {
   canEdit: boolean;
   onSaved: (note: Note) => void;
   onOpenNote: (slug: string) => void;
+  /** Pide abrir el panel Compartir (llega desde el enlace del correo de una solicitud de acceso). */
+  openAccessPanel?: boolean;
+  /** Avisa que el pedido ya se atendió, para que no se repita al volver a esta nota. */
+  onAccessPanelOpened?: () => void;
 }
 
 export function MarkdownEditor({
@@ -71,11 +96,26 @@ export function MarkdownEditor({
   canEdit,
   onSaved,
   onOpenNote,
+  openAccessPanel = false,
+  onAccessPanelOpened,
 }: Props) {
   const [title, setTitle] = useState(note.title);
   const [body, setBody] = useState(note.body);
   const [sensitivity, setSensitivity] = useState<Sensitivity>(note.sensitivity);
   const [visibleTo, setVisibleTo] = useState(note.visibleTo);
+  const [sharedWith, setSharedWith] = useState<NoteShare[]>(
+    note.sharedWith ?? [],
+  );
+  const [accessOpen, setAccessOpen] = useState(false);
+  useEffect(() => {
+    if (!openAccessPanel) return;
+    setAccessOpen(true);
+    onAccessPanelOpened?.();
+  }, [openAccessPanel, onAccessPanelOpened]);
+  const [linkCopied, setLinkCopied] = useState(false);
+  // Quien administra la nota decide quién más accede; sin el dato (mocks) manda el permiso de edición.
+  const canAdmin = note.permissions?.canAdmin ?? canEdit;
+  const confidential = sensitivity === "confidential";
   const [mode, setMode] = useState<"edit" | "split" | "preview">("preview");
   const [readingScale, setReadingScale] = useState(readStoredZoom);
   const [saveState, setSaveState] = useState<SaveState>("saved");
@@ -102,6 +142,7 @@ export function MarkdownEditor({
     setBody(note.body);
     setSensitivity(note.sensitivity);
     setVisibleTo(note.visibleTo);
+    setSharedWith(note.sharedWith ?? []);
     baseVersion.current = note.version;
     dirty.current = false;
     setSaveState("saved");
@@ -113,6 +154,7 @@ export function MarkdownEditor({
     note.body,
     note.sensitivity,
     note.visibleTo,
+    note.sharedWith,
     canEdit,
   ]);
 
@@ -226,7 +268,13 @@ export function MarkdownEditor({
     try {
       const saved = await api.saveNote(
         note.id,
-        { title, body, sensitivity, visibleTo },
+        {
+          title,
+          body,
+          sensitivity,
+          visibleTo,
+          ...(canAdmin ? { sharedWith } : {}),
+        },
         forceVersion ?? baseVersion.current,
       );
       baseVersion.current = saved.version;
@@ -242,7 +290,20 @@ export function MarkdownEditor({
     }
   }
 
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(noteShareUrl(note.slug));
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 1800);
+    } catch {
+      // Sin permiso de portapapeles: al menos deja el enlace visible para copiarlo a mano.
+      window.prompt("Copia el enlace de la nota", noteShareUrl(note.slug));
+    }
+  }
+
   async function openHistory() {
+    // El historial (con nombres) se pide recién al abrirlo: no pesa en la carga de la nota.
+    setHistoryVersions(null);
     setHistoryOpen(true);
     try {
       setHistoryVersions(await api.getVersions(note.slug));
@@ -260,7 +321,7 @@ export function MarkdownEditor({
     return () => window.clearTimeout(timer);
     // Inputs intentionally drive autosave; save is stable enough for this local adapter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [title, body, sensitivity, visibleTo, canEdit, uploading]);
+  }, [title, body, sensitivity, visibleTo, sharedWith, canEdit, uploading]);
 
   const status = {
     saved: (
@@ -315,6 +376,14 @@ export function MarkdownEditor({
             status
           )}
         </div>
+        <button
+          className="icon-button"
+          title={linkCopied ? "Enlace copiado" : "Copiar enlace"}
+          aria-label="Copiar enlace de la nota"
+          onClick={() => void copyLink()}
+        >
+          {linkCopied ? <Check size={17} /> : <Link2 size={17} />}
+        </button>
         <button
           className="icon-button"
           title="Historial"
@@ -423,59 +492,57 @@ export function MarkdownEditor({
             </div>
             <article
               className="markdown-body px-7 py-8 lg:px-10"
-              style={
-                { "--reading-scale": readingScale } as CSSProperties
-              }
+              style={{ "--reading-scale": readingScale } as CSSProperties}
             >
               <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
-              urlTransform={assetUrlTransform}
-              components={{
-                img: ({ src, alt, ...props }) => {
-                  const assetId = assetIdFromRef(
-                    typeof src === "string" ? src : undefined,
-                  );
-                  return (
-                    <img
-                      {...props}
-                      src={assetId ? api.assetUrl(assetId) : src}
-                      alt={alt ?? ""}
-                      loading="lazy"
-                      className="kb-asset"
-                    />
-                  );
-                },
-                a: ({ href, children }) => {
-                  const reference = noteReferenceFromHref(href);
-                  const link = resolveNoteHref(href, note, notes);
-                  const target = link?.target;
-                  if (reference) {
-                    return (
-                      <button
-                        type="button"
-                        className={`wiki-link ${target ? "" : link?.restricted ? "restricted" : "unresolved"}`}
-                        onClick={() => target && onOpenNote(target.slug)}
-                        title={
-                          target
-                            ? `Abrir ${target.title}`
-                            : link?.restricted
-                              ? "No tienes acceso a esta nota"
-                              : "La nota referenciada todavía no existe"
-                        }
-                      >
-                        {children}
-                      </button>
+                remarkPlugins={[remarkGfm]}
+                urlTransform={assetUrlTransform}
+                components={{
+                  img: ({ src, alt, ...props }) => {
+                    const assetId = assetIdFromRef(
+                      typeof src === "string" ? src : undefined,
                     );
-                  }
-                  return (
-                    <a href={href} target="_blank" rel="noreferrer">
-                      {children}
-                    </a>
-                  );
-                },
-              }}
-            >
-              {markdownWithWikiLinks(body)}
+                    return (
+                      <img
+                        {...props}
+                        src={assetId ? api.assetUrl(assetId) : src}
+                        alt={alt ?? ""}
+                        loading="lazy"
+                        className="kb-asset"
+                      />
+                    );
+                  },
+                  a: ({ href, children }) => {
+                    const reference = noteReferenceFromHref(href);
+                    const link = resolveNoteHref(href, note, notes);
+                    const target = link?.target;
+                    if (reference) {
+                      return (
+                        <button
+                          type="button"
+                          className={`wiki-link ${target ? "" : link?.restricted ? "restricted" : "unresolved"}`}
+                          onClick={() => target && onOpenNote(target.slug)}
+                          title={
+                            target
+                              ? `Abrir ${target.title}`
+                              : link?.restricted
+                                ? "No tienes acceso a esta nota"
+                                : "La nota referenciada todavía no existe"
+                          }
+                        >
+                          {children}
+                        </button>
+                      );
+                    }
+                    return (
+                      <a href={href} target="_blank" rel="noreferrer">
+                        {children}
+                      </a>
+                    );
+                  },
+                }}
+              >
+                {markdownWithWikiLinks(body)}
               </ReactMarkdown>
             </article>
           </div>
@@ -511,11 +578,14 @@ export function MarkdownEditor({
                 setSensitivity(event.target.value as Sensitivity);
                 changed();
               }}
+              disabled={confidential && !canAdmin}
               className="appearance-none border-0 bg-transparent py-1 pl-0 pr-5 text-xs text-muted ring-0 focus:text-fg focus:ring-0"
             >
               <option value="public_org">Público en la organización</option>
               <option value="internal_area">Interno del área</option>
-              <option value="confidential">Confidencial</option>
+              <option value="confidential" disabled={!canAdmin}>
+                Confidencial
+              </option>
             </select>
             <ChevronDown
               size={12}
@@ -523,25 +593,44 @@ export function MarkdownEditor({
             />
           </span>
           <span className="h-3 w-px bg-line" />
-          <span>Visible en</span>
-          {areas.map((area) => (
-            <label key={area.key} className="flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={visibleTo.includes(area.key)}
-                onChange={(event) => {
-                  setVisibleTo((current) =>
-                    event.target.checked
-                      ? [...current, area.key]
-                      : current.filter((key) => key !== area.key),
-                  );
-                  changed();
-                }}
-                className="h-4 w-4 rounded-xs border-control bg-sunken text-accent"
-              />
-              {area.name}
-            </label>
-          ))}
+          <button
+            className="flex items-center gap-1.5 hover:text-fg"
+            onClick={() => setAccessOpen(true)}
+            title="Personas con acceso individual"
+          >
+            <Users size={13} />
+            {sharedWith.length > 0
+              ? `Compartida con ${sharedWith.length}`
+              : canAdmin
+                ? "Compartir"
+                : "Sin accesos individuales"}
+          </button>
+          {confidential ? (
+            <span className="flex items-center gap-1.5">
+              <Lock size={12} /> Solo el creador y las personas con acceso
+            </span>
+          ) : (
+            <span>Visible en</span>
+          )}
+          {!confidential &&
+            areas.map((area) => (
+              <label key={area.key} className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={visibleTo.includes(area.key)}
+                  onChange={(event) => {
+                    setVisibleTo((current) =>
+                      event.target.checked
+                        ? [...current, area.key]
+                        : current.filter((key) => key !== area.key),
+                    );
+                    changed();
+                  }}
+                  className="h-4 w-4 rounded-xs border-control bg-sunken text-accent"
+                />
+                {area.name}
+              </label>
+            ))}
         </footer>
       )}
 
@@ -577,41 +666,55 @@ export function MarkdownEditor({
                     setSensitivity(event.target.value as Sensitivity);
                     changed();
                   }}
+                  disabled={confidential && !canAdmin}
                   className="field"
                 >
                   <option value="public_org">Público en la organización</option>
                   <option value="internal_area">Interno del área</option>
-                  <option value="confidential">Confidencial</option>
+                  <option value="confidential" disabled={!canAdmin}>
+                    Confidencial
+                  </option>
                 </select>
               </label>
-              <fieldset>
-                <legend className="field-label">Visible en áreas</legend>
-                <div className="space-y-2">
-                  {areas.map((area) => (
-                    <label key={area.key} className="mobile-check-row">
-                      <span
-                        className="h-2.5 w-2.5 rounded-full"
-                        style={{ backgroundColor: area.color }}
-                      />
-                      <span className="min-w-0 flex-1 truncate">
-                        {area.name}
-                      </span>
-                      <input
-                        type="checkbox"
-                        checked={visibleTo.includes(area.key)}
-                        onChange={(event) => {
-                          setVisibleTo((current) =>
-                            event.target.checked
-                              ? [...current, area.key]
-                              : current.filter((key) => key !== area.key),
-                          );
-                          changed();
-                        }}
-                      />
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
+              <button
+                className="secondary-button h-11 w-full"
+                onClick={() => setAccessOpen(true)}
+              >
+                <Users size={15} />
+                {sharedWith.length > 0
+                  ? `Compartida con ${sharedWith.length}`
+                  : "Personas con acceso"}
+              </button>
+              {!confidential && (
+                <fieldset>
+                  <legend className="field-label">Visible en áreas</legend>
+                  <div className="space-y-2">
+                    {areas.map((area) => (
+                      <label key={area.key} className="mobile-check-row">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{ backgroundColor: area.color }}
+                        />
+                        <span className="min-w-0 flex-1 truncate">
+                          {area.name}
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={visibleTo.includes(area.key)}
+                          onChange={(event) => {
+                            setVisibleTo((current) =>
+                              event.target.checked
+                                ? [...current, area.key]
+                                : current.filter((key) => key !== area.key),
+                            );
+                            changed();
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+              )}
               <button
                 className="primary-button h-11 w-full"
                 onClick={() => setSettingsOpen(false)}
@@ -624,9 +727,26 @@ export function MarkdownEditor({
       )}
       {historyOpen && (
         <HistoryDialog
-          note={{ ...note, versions: historyVersions ?? note.versions }}
+          note={note}
+          versions={historyVersions}
           local={{ title, body }}
           onClose={() => setHistoryOpen(false)}
+        />
+      )}
+      {accessOpen && (
+        <AccessDialog
+          noteSlug={note.slug}
+          owner={note.createdBy ?? null}
+          shares={sharedWith}
+          editable={canAdmin}
+          confidential={confidential}
+          onChange={(next) => {
+            setSharedWith(next);
+            changed();
+          }}
+          beforeDecide={() => save()}
+          onDecided={onSaved}
+          onClose={() => setAccessOpen(false)}
         />
       )}
       {conflict && (
@@ -655,43 +775,403 @@ export function MarkdownEditor({
 
 function HistoryDialog({
   note,
+  versions,
   local,
   onClose,
 }: {
   note: Note;
+  /** `null` mientras se cargan. */
+  versions: NoteVersion[] | null;
   local: { title: string; body: string };
   onClose: () => void;
 }) {
-  const previous =
-    note.versions.find((version) => version.version < note.version) ??
-    note.versions[0];
+  const [selected, setSelected] = useState<number | null>(null);
+  const list = versions ?? [];
+  const chosen =
+    list.find((version) => version.version === selected) ??
+    list.find((version) => version.version < note.version) ??
+    list[0];
+
   return (
     <div className="modal-backdrop">
-      <div className="modal-card max-w-5xl">
+      <div className="modal-card max-w-6xl">
         <div className="modal-head">
           <div>
             <p className="eyebrow">Historial</p>
-            <h2>Comparar versiones</h2>
+            <h2>Quién cambió la nota y cuándo</h2>
           </div>
           <button className="text-muted hover:text-fg" onClick={onClose}>
             Cerrar
           </button>
         </div>
-        <div className="compare-grid">
-          <ComparePane
-            label={`Anterior · v${previous?.version ?? note.version}`}
-            meta={
-              previous
-                ? `${previous.editedBy} · ${new Date(previous.editedAt).toLocaleString("es-PE")}`
-                : "No hay una versión anterior"
-            }
-            body={previous?.body ?? "Esta es la primera versión de la nota."}
-          />
-          <ComparePane
-            label={`Actual · v${note.version}`}
-            meta="Versión local"
-            body={local.body}
-          />
+        <div className="grid min-h-0 md:grid-cols-[16rem_1fr]">
+          <ol className="max-h-[60vh] overflow-auto border-b border-line md:border-b-0 md:border-r">
+            {versions === null && (
+              <li className="flex items-center gap-2 px-4 py-3 text-xs text-muted">
+                <span className="loader small" /> Cargando historial…
+              </li>
+            )}
+            {versions?.length === 0 && (
+              <li className="px-4 py-3 text-xs text-muted">
+                No hay versiones registradas.
+              </li>
+            )}
+            {list.map((version, index) => {
+              const previous = list[index + 1];
+              const accessChanged =
+                previous !== undefined &&
+                (previous.sensitivity !== version.sensitivity ||
+                  shareKey(previous.sharedWith) !==
+                    shareKey(version.sharedWith));
+              return (
+                <li key={version.version}>
+                  <button
+                    className={`w-full px-4 py-3 text-left text-xs hover:bg-sunken ${
+                      chosen?.version === version.version ? "bg-sunken" : ""
+                    }`}
+                    onClick={() => setSelected(version.version)}
+                    title={version.editedByEmail}
+                  >
+                    <span className="flex items-center justify-between gap-2">
+                      <strong className="truncate text-fg">
+                        {version.editedBy}
+                      </strong>
+                      <span className="text-muted">v{version.version}</span>
+                    </span>
+                    <span className="mt-1 block text-muted">
+                      {version.editedAt
+                        ? new Date(version.editedAt).toLocaleString("es-PE")
+                        : "Sin fecha"}
+                    </span>
+                    {accessChanged && (
+                      <span className="mt-1 flex items-center gap-1 text-warn">
+                        <Lock size={11} /> Cambió el acceso
+                      </span>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+          <div className="compare-grid">
+            <ComparePane
+              label={`v${chosen?.version ?? note.version}`}
+              meta={
+                chosen
+                  ? `${chosen.editedBy} · ${chosen.editedAt ? new Date(chosen.editedAt).toLocaleString("es-PE") : ""}`
+                  : "No hay una versión anterior"
+              }
+              body={chosen?.body ?? "Esta es la primera versión de la nota."}
+            />
+            <ComparePane
+              label={`Actual · v${note.version}`}
+              meta="Versión local"
+              body={local.body}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function shareKey(shares: NoteShare[] | undefined): string {
+  return (shares ?? [])
+    .map((share) => `${share.user.id}:${share.access}`)
+    .sort()
+    .join(",");
+}
+
+/**
+ * Accesos individuales. Quien administra la nota agrega personas del directorio y elige si
+ * pueden solo leer o también editar; el resto solo ve la lista.
+ */
+function AccessDialog({
+  noteSlug,
+  owner,
+  shares,
+  editable,
+  confidential,
+  onChange,
+  beforeDecide,
+  onDecided,
+  onClose,
+}: {
+  noteSlug: string;
+  owner: PersonRef | null;
+  shares: NoteShare[];
+  editable: boolean;
+  confidential: boolean;
+  onChange: (shares: NoteShare[]) => void;
+  /** Guarda lo pendiente antes de que el servidor cambie la versión de la nota. */
+  beforeDecide: () => Promise<void>;
+  onDecided: (note: Note) => void;
+  onClose: () => void;
+}) {
+  const [requests, setRequests] = useState<PendingAccessRequest[]>([]);
+  const [deciding, setDeciding] = useState<string | null>(null);
+  const [decideError, setDecideError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!editable) return;
+    let cancelled = false;
+    api
+      .getAccessRequests(noteSlug)
+      .then((items) => !cancelled && setRequests(items))
+      .catch(() => !cancelled && setRequests([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [noteSlug, editable]);
+
+  async function decide(
+    request: PendingAccessRequest,
+    approve: boolean,
+    access?: ShareAccess,
+  ) {
+    setDeciding(request.id);
+    setDecideError(null);
+    try {
+      await beforeDecide();
+      const updated = await api.decideAccessRequest(
+        request.id,
+        approve,
+        access,
+      );
+      setRequests((current) =>
+        current.filter((item) => item.id !== request.id),
+      );
+      onDecided(updated);
+    } catch (reason) {
+      setDecideError(
+        reason instanceof Error
+          ? reason.message
+          : "No se pudo resolver la solicitud.",
+      );
+    } finally {
+      setDeciding(null);
+    }
+  }
+
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<PersonRef[]>([]);
+  const [searching, setSearching] = useState(false);
+
+  useEffect(() => {
+    if (!editable) return;
+    let cancelled = false;
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      api
+        .searchPeople(query)
+        .then((people) => !cancelled && setResults(people))
+        .catch(() => !cancelled && setResults([]))
+        .finally(() => !cancelled && setSearching(false));
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, editable]);
+
+  const taken = new Set([owner?.id, ...shares.map((share) => share.user.id)]);
+  const candidates = results.filter((person) => !taken.has(person.id));
+
+  function setAccess(id: string, access: ShareAccess) {
+    onChange(
+      shares.map((share) =>
+        share.user.id === id ? { ...share, access } : share,
+      ),
+    );
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal-card max-w-lg p-6"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <p className="eyebrow">Acceso</p>
+        <h2 className="mt-1 text-lg font-medium">Personas con acceso</h2>
+        <p className="mt-2 text-xs leading-5 text-muted">
+          {confidential
+            ? "Nota confidencial: además del creador y los administradores de la organización, solo la ven las personas de esta lista."
+            : "Estas personas acceden además de quienes ya pueden por el área."}
+        </p>
+
+        {requests.length > 0 && (
+          <section className="mt-5 rounded-lg border border-accent/20 bg-accent/5 p-3">
+            <p className="text-xs font-medium text-fg">
+              Solicitudes pendientes ({requests.length})
+            </p>
+            <ul className="mt-2 space-y-3">
+              {requests.map((request) => (
+                <li key={request.id} className="text-sm">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="min-w-0 truncate">
+                      {personLabel(request.requester)}
+                      {request.requester.email && request.requester.name && (
+                        <span className="ml-2 text-xs text-muted">
+                          {request.requester.email}
+                        </span>
+                      )}
+                    </span>
+                    <span className="flex-none text-xs text-muted">
+                      Pide {request.access === "write" ? "edición" : "lectura"}
+                    </span>
+                  </div>
+                  {request.message && (
+                    <p className="mt-1 text-xs italic text-muted">
+                      “{request.message}”
+                    </p>
+                  )}
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      className="secondary-button h-8 text-xs"
+                      disabled={deciding !== null}
+                      onClick={() => void decide(request, true, "read")}
+                    >
+                      Dar lectura
+                    </button>
+                    <button
+                      className="secondary-button h-8 text-xs"
+                      disabled={deciding !== null}
+                      onClick={() => void decide(request, true, "write")}
+                    >
+                      Dar edición
+                    </button>
+                    <button
+                      className="secondary-button h-8 text-xs text-warn"
+                      disabled={deciding !== null}
+                      onClick={() => void decide(request, false)}
+                    >
+                      Rechazar
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {decideError && (
+              <p className="mt-2 text-xs text-warn">{decideError}</p>
+            )}
+          </section>
+        )}
+
+        <ul className="mt-5 space-y-2">
+          {owner && (
+            <li className="flex items-center justify-between gap-3 text-sm">
+              <span className="min-w-0 truncate">
+                {personLabel(owner)}
+                {owner.email && owner.name && (
+                  <span className="ml-2 text-xs text-muted">{owner.email}</span>
+                )}
+              </span>
+              <span className="text-xs text-muted">Creador</span>
+            </li>
+          )}
+          {shares.map((share) => (
+            <li
+              key={share.user.id}
+              className="flex items-center justify-between gap-3 text-sm"
+            >
+              <span className="min-w-0 truncate">
+                {personLabel(share.user)}
+                {share.user.email && share.user.name && (
+                  <span className="ml-2 text-xs text-muted">
+                    {share.user.email}
+                  </span>
+                )}
+              </span>
+              {editable ? (
+                <span className="flex flex-none items-center gap-2">
+                  <select
+                    value={share.access}
+                    onChange={(event) =>
+                      setAccess(
+                        share.user.id,
+                        event.target.value as ShareAccess,
+                      )
+                    }
+                    className="field h-8 py-0 text-xs"
+                  >
+                    <option value="read">Puede leer</option>
+                    <option value="write">Puede editar</option>
+                  </select>
+                  <button
+                    className="icon-button"
+                    aria-label={`Quitar a ${personLabel(share.user)}`}
+                    onClick={() =>
+                      onChange(
+                        shares.filter((item) => item.user.id !== share.user.id),
+                      )
+                    }
+                  >
+                    <X size={15} />
+                  </button>
+                </span>
+              ) : (
+                <span className="text-xs text-muted">
+                  {share.access === "write" ? "Puede editar" : "Puede leer"}
+                </span>
+              )}
+            </li>
+          ))}
+          {shares.length === 0 && (
+            <li className="text-xs text-muted">
+              Nadie tiene acceso individual todavía.
+            </li>
+          )}
+        </ul>
+
+        {editable && (
+          <div className="mt-6">
+            <label className="block">
+              <span className="field-label">Agregar persona</span>
+              <input
+                autoFocus
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                className="field"
+                placeholder="Busca por nombre o correo"
+              />
+            </label>
+            <ul className="mt-2 max-h-48 overflow-auto">
+              {searching && candidates.length === 0 && (
+                <li className="px-1 py-2 text-xs text-muted">Buscando…</li>
+              )}
+              {!searching && candidates.length === 0 && (
+                <li className="px-1 py-2 text-xs text-muted">
+                  Sin resultados.
+                </li>
+              )}
+              {candidates.map((person) => (
+                <li key={person.id}>
+                  <button
+                    className="flex w-full items-center gap-2 rounded px-1 py-2 text-left text-sm hover:bg-sunken"
+                    onClick={() =>
+                      onChange([...shares, { user: person, access: "read" }])
+                    }
+                  >
+                    <UserPlus size={14} className="flex-none text-muted" />
+                    <span className="min-w-0 truncate">
+                      {personLabel(person)}
+                      {person.name && person.email && (
+                        <span className="ml-2 text-xs text-muted">
+                          {person.email}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="mt-6 flex justify-end">
+          <button className="primary-button" onClick={onClose}>
+            Listo
+          </button>
         </div>
       </div>
     </div>

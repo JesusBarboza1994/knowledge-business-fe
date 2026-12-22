@@ -1,5 +1,5 @@
 import { initialAreas, initialMembers, initialNotes, mockSession } from '../data/mockData'
-import type { Area, DeleteNoteResult, Member, Note, Sensitivity, Session, UploadedAsset } from '../types'
+import type { Area, DeleteNoteResult, Member, MyAccessRequest, Note, PendingAccessRequest, PersonRef, ShareAccess, Sensitivity, Session, UploadedAsset } from '../types'
 import { extractWikiLinks } from '../lib/wiki'
 
 const STORAGE_KEY = 'knowledge-hub-mock-state-v1'
@@ -100,11 +100,27 @@ export const mockApi = {
     }
     db.notes[index] = next; persist(db); return next
   },
-  async createNote(area: string, title: string): Promise<Note> {
+  // En modo mock todas las notas son accesibles: las solicitudes solo existen para que la interfaz compile.
+  async getMyAccessRequest(): Promise<MyAccessRequest | null> { await delay(60); return null },
+  async requestAccess(...[, access]: [string, ShareAccess, string?]): Promise<MyAccessRequest> {
+    await delay(120); return { id: crypto.randomUUID(), status: 'pending', access, createdAt: new Date().toISOString() }
+  },
+  async getAccessRequests(): Promise<PendingAccessRequest[]> { await delay(60); return [] },
+  async decideAccessRequest(): Promise<Note> {
+    throw new Error('No hay solicitudes en modo demo.')
+  },
+  async searchPeople(query: string): Promise<PersonRef[]> {
+    await delay(80)
+    const term = query.trim().toLowerCase()
+    return load().members
+      .filter((member) => member.status === 'active' && (!term || `${member.name} ${member.email}`.toLowerCase().includes(term)))
+      .map((member) => ({ id: member.id, name: member.name, email: member.email }))
+  },
+  async createNote(area: string, title: string, options: { confidential?: boolean } = {}): Promise<Note> {
     await delay(220); const db = load()
     const note: Note = {
       id: crypto.randomUUID(), area, slug: title.toLowerCase().replace(/[^a-z0-9áéíóúüñ]+/g, '-').replace(/^-|-$/g, ''), title,
-      kind: 'note', body: `# ${title}\n\nEmpieza a escribir aquí…`, sensitivity: 'internal_area', visibleTo: [area], version: 1,
+      kind: 'note', body: `# ${title}\n\nEmpieza a escribir aquí…`, sensitivity: options.confidential ? 'confidential' : 'internal_area', visibleTo: [area], version: 1,
       updatedAt: new Date().toISOString(), updatedBy: mockSession.name, versions: [],
     }
     db.notes.unshift(note); persist(db); return note
