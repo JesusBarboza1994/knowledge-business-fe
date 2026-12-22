@@ -1,5 +1,5 @@
 import { initialAreas, initialMembers, initialNotes, mockSession } from '../data/mockData'
-import type { Area, DeleteNoteResult, Member, Note, PersonRef, Sensitivity, Session, UploadedAsset } from '../types'
+import type { Area, DeleteNoteResult, Member, MyAccessRequest, Note, PendingAccessRequest, PersonRef, ShareAccess, Sensitivity, Session, UploadedAsset } from '../types'
 import { extractWikiLinks } from '../lib/wiki'
 
 const STORAGE_KEY = 'knowledge-hub-mock-state-v1'
@@ -99,6 +99,15 @@ export const mockApi = {
       versions: [{ version: current.version, title: current.title, body: current.body, editedAt: current.updatedAt, editedBy: current.updatedBy }, ...current.versions],
     }
     db.notes[index] = next; persist(db); return next
+  },
+  // En modo mock todas las notas son accesibles: las solicitudes solo existen para que la interfaz compile.
+  async getMyAccessRequest(): Promise<MyAccessRequest | null> { await delay(60); return null },
+  async requestAccess(...[, access]: [string, ShareAccess, string?]): Promise<MyAccessRequest> {
+    await delay(120); return { id: crypto.randomUUID(), status: 'pending', access, createdAt: new Date().toISOString() }
+  },
+  async getAccessRequests(): Promise<PendingAccessRequest[]> { await delay(60); return [] },
+  async decideAccessRequest(): Promise<Note> {
+    throw new Error('No hay solicitudes en modo demo.')
   },
   async searchPeople(query: string): Promise<PersonRef[]> {
     await delay(80)
