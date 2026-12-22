@@ -1,5 +1,5 @@
 import { initialAreas, initialMembers, initialNotes, mockSession } from '../data/mockData'
-import type { Area, DeleteNoteResult, Member, Note, Sensitivity, Session, UploadedAsset } from '../types'
+import type { Area, DeleteNoteResult, Member, Note, PersonRef, Sensitivity, Session, UploadedAsset } from '../types'
 import { extractWikiLinks } from '../lib/wiki'
 
 const STORAGE_KEY = 'knowledge-hub-mock-state-v1'
@@ -100,11 +100,18 @@ export const mockApi = {
     }
     db.notes[index] = next; persist(db); return next
   },
-  async createNote(area: string, title: string): Promise<Note> {
+  async searchPeople(query: string): Promise<PersonRef[]> {
+    await delay(80)
+    const term = query.trim().toLowerCase()
+    return load().members
+      .filter((member) => member.status === 'active' && (!term || `${member.name} ${member.email}`.toLowerCase().includes(term)))
+      .map((member) => ({ id: member.id, name: member.name, email: member.email }))
+  },
+  async createNote(area: string, title: string, options: { confidential?: boolean } = {}): Promise<Note> {
     await delay(220); const db = load()
     const note: Note = {
       id: crypto.randomUUID(), area, slug: title.toLowerCase().replace(/[^a-z0-9áéíóúüñ]+/g, '-').replace(/^-|-$/g, ''), title,
-      kind: 'note', body: `# ${title}\n\nEmpieza a escribir aquí…`, sensitivity: 'internal_area', visibleTo: [area], version: 1,
+      kind: 'note', body: `# ${title}\n\nEmpieza a escribir aquí…`, sensitivity: options.confidential ? 'confidential' : 'internal_area', visibleTo: [area], version: 1,
       updatedAt: new Date().toISOString(), updatedBy: mockSession.name, versions: [],
     }
     db.notes.unshift(note); persist(db); return note
